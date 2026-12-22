@@ -64,6 +64,30 @@ private func rgb(_ image: CGImage, _ x: Int, _ y: Int) throws -> [UInt8] {
     #expect(try Snapshot.png(marked).prefix(4) == Data([137, 80, 78, 71]))
 }
 
+@Test func crossingMarksClipWithoutSamplingOutsidePixels() throws {
+    let display = Display(id: 1, frame: CGRect(x: 0, y: 0, width: 160, height: 100), scale: 1)
+    let crop = CGRect(x: 60, y: 30, width: 40, height: 40)
+    let source = try Drawing.bitmap(Pixels(160, 100))
+    source.setFillColor(CGColor(gray: 1, alpha: 1))
+    source.fill(display.frame)
+    source.setFillColor(CGColor(gray: 0, alpha: 1))
+    source.fill(crop)
+    let snapshot = Snapshot([Frame(display: display, image: try #require(source.makeImage()))])
+    let mask = Mark(tool: .pixelate, start: .zero, end: CGPoint(x: 160, y: 100),
+                    brush: Brush(size: 96, marker: .original))
+    let arrow = Mark(tool: .arrow, start: CGPoint(x: 20, y: 50), end: CGPoint(x: 140, y: 50),
+                     brush: Brush(size: 4, marker: .magenta))
+    let clipped = try snapshot.render(crop, marks: [mask, arrow])
+    #expect(clipped.width == 40 && clipped.height == 40)
+    #expect(try rgb(clipped, 1, 1) == [0, 0, 0])
+    #expect(try rgb(clipped, 1, 20) == [255, 33, 223])
+    #expect(try rgb(clipped, 38, 20) == [255, 33, 223])
+    // The head stays at the original endpoint until the crop reveals it.
+    #expect(try rgb(clipped, 27, 24) == [0, 0, 0])
+    let full = try snapshot.render(display.frame, marks: [arrow])
+    #expect(try rgb(full, 125, 54) == [255, 33, 223])
+}
+
 @Test func encodeResizeAndAnimate() async throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)

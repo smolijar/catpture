@@ -1,6 +1,7 @@
-# Catpture
-
-A native macOS menu bar app for screenshots and screen recordings. Press **⇧⌘A**, drag a region, then press **Return** to copy it. Capture and editing work offline. The app only captures when you ask.
+<p align="center"><img src="Docs/icon.png" alt="Catpture aperture cat" width="96" height="96" /></p>
+<h1 align="center">Catpture — Screenshots and recordings for macOS</h1>
+<p align="center">Press <strong>⇧⌘A</strong>, drag a region, then press <strong>Return</strong> to copy it. Capture and editing work offline.</p>
+<p align="center"><a href="https://github.com/smolijar/catpture/actions/workflows/ci.yml"><img src="https://github.com/smolijar/catpture/actions/workflows/ci.yml/badge.svg" alt="CI and release" /></a></p>
 
 ![Catpture’s real overlay on a generated test pattern](Docs/overlay.png)
 
@@ -37,7 +38,7 @@ The shortcut can be changed by clicking the keys in Settings and pressing a comb
 | Resize | Drag a handle |
 | Select, move or remove an object | **1**, then click or drag an annotation. Delete removes the selected object |
 | Pixelate, draw an arrow or draw a box | **2**, **3** or **4**, then drag |
-| Add a text label | **T**, then click inside the crop. Return applies the text and Esc cancels the edit |
+| Add a text label | **T**, then click to place the text. Return applies the text and Esc cancels the edit |
 | Edit a text label | Double-click it with Select |
 | Adjust block size, stroke width or text size | Scroll with the tool active |
 | Choose a marker | Click the color dot, right-click, two-finger tap or double-click the canvas to open the color wheel |
@@ -50,7 +51,11 @@ The shortcut can be changed by clicking the keys in Settings and pressing a comb
 
 Screen and Window set an editable crop. Window uses the bounds of the topmost app window under the pointer. The image includes anything covering that rectangle on the frozen desktop. Press Esc to return to the previous crop.
 
-The default folder is `~/Pictures/Catpture`. Marks stay attached to the screen content when the crop moves. Drawing a fresh selection outside the old one clears its marks. The first pixelation swatch keeps the original colors. Pixelation is a visual effect and can leave details recognizable. Avoid relying on it to conceal sensitive information.
+With a drawing tool active, you can start or end an annotation outside the crop. Only the part inside the crop appears in the preview and export. Move or expand the crop to reveal the rest. To start over, press **1** for Select and drag a new area outside the current crop. This clears the old annotations.
+
+Arrows start in magenta. Click the color swatch to change it. The first pixelation swatch keeps the original colors. Pixelation is a visual effect and can leave details recognizable. Avoid relying on it to conceal sensitive information.
+
+The default save folder is `~/Pictures/Catpture`.
 
 ## Capture history
 

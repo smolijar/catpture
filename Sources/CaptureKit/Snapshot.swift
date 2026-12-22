@@ -101,7 +101,7 @@ public struct Snapshot {
             let part = rect.intersection(frame.display.frame)
             guard !part.isEmpty, let crop = frame.cropped(to: part) else { continue }
             context.draw(crop, in: part)
-            Drawing.pixelate(marks, on: frame, in: context)
+            Drawing.pixelate(marks, on: frame, crop: rect, in: context)
         }
         Drawing.vectors(marks, in: context)
         guard let output = context.makeImage() else { throw CaptureError("Could not render the selection.") }

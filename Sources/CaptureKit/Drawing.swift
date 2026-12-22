@@ -21,9 +21,11 @@ public enum Drawing {
         return context
     }
 
-    public static func pixelate(_ marks: [Mark], on frame: Frame, in context: CGContext) {
+    public static func pixelate(_ marks: [Mark], on frame: Frame, crop: CGRect, in context: CGContext) {
+        // A mask can extend beyond the crop. Never mix off-crop pixels into an edge tile.
+        let visible = frame.display.frame.intersection(crop)
         for mark in marks where mark.tool == .pixelate {
-            let part = mark.bounds.intersection(frame.display.frame)
+            let part = mark.bounds.intersection(visible)
             guard !part.isEmpty, context.boundingBoxOfClipPath.intersects(part) else { continue }
             let block = CGFloat(mark.brush.size)
             let tiles = Pixels(Int((part.width / block).rounded()), Int((part.height / block).rounded()))

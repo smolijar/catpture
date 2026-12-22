@@ -126,7 +126,7 @@ private final class CaptureWindow: NSPanel {
         if palette != nil { dismissPalette(); return }
         if target != .area { point(at: p); confirmTarget(); return }
         if caption != nil { endCaption(commit: true); return }
-        if !moving, editor.selection?.contains(p) == true {
+        if !moving, editor.selection != nil, editor.handle(at: p) == nil {
             if clicks >= 2, let i = editor.object(at: p), editor.marks[i].tool == .text {
                 editCaption(at: p, index: i)
                 return
@@ -135,7 +135,7 @@ private final class CaptureWindow: NSPanel {
                 editCaption(at: p)
                 return
             }
-            if clicks >= 2 { showColors(at: p); return }
+            if clicks >= 2, editor.selection?.contains(p) == true { showColors(at: p); return }
         }
         pendingAction = nil
         prepared = nil
@@ -232,10 +232,10 @@ private final class CaptureWindow: NSPanel {
     }
 
     private func editCaption(at p: CGPoint, index: Int? = nil) {
-        guard let area = editor.selection, let host = canvases.first(where: { $0.display.frame.contains(p) }) else { return }
+        guard let host = canvases.first(where: { $0.display.frame.contains(p) }) else { return }
         let mark = index.map { editor.marks[$0] }
         let field = CaptionField(index: index, anchor: mark?.start ?? p, value: mark?.text ?? "",
-                                 brush: mark?.brush ?? editor.brush, area: area, display: host.display.frame)
+                                 brush: mark?.brush ?? editor.brush, display: host.display.frame)
         caption = field
         refresh()
         host.addSubview(field)
@@ -354,7 +354,7 @@ private final class CaptureWindow: NSPanel {
         var dirty = CGRect.null
         if let rect = area, let previousArea {
             if editor.isDrawing, let draft = editor.visibleMarks.last {
-                let box = draft.bounds.insetBy(dx: -80, dy: -80)
+                let box = draft.bounds.insetBy(dx: -80, dy: -80).intersection(rect)
                 dirty = box.union(previousDraft ?? rect.insetBy(dx: -280, dy: -170))
                 previousDraft = box
                 if let host = editor.desktop.host(for: rect) {
@@ -401,7 +401,6 @@ private final class CaptureWindow: NSPanel {
 
     func cursor(at p: CGPoint) -> NSCursor {
         if target != .area { return .crosshair }
-        if editor.tool == .text, editor.selection?.contains(p) == true { return .iBeam }
         if let handle = editor.handle(at: p) {
             switch handle {
             case .left, .right: return .resizeLeftRight
@@ -409,9 +408,11 @@ private final class CaptureWindow: NSPanel {
             default: return .crosshair
             }
         }
-        if (moving || editor.tool == .select), editor.selection?.contains(p) == true {
+        guard let selection = editor.selection else { return .crosshair }
+        if moving || (editor.tool == .select && selection.contains(p)) {
             return editor.isDragging ? .closedHand : .openHand
         }
+        if editor.tool == .text { return .iBeam }
         return .crosshair
     }
 }
@@ -586,7 +587,7 @@ private final class CaptureWindow: NSPanel {
         if !marks.isEmpty, let screen {
             c.saveGState()
             c.clip(to: rect)
-            Drawing.pixelate(marks, on: screen, in: c)
+            Drawing.pixelate(marks, on: screen, crop: rect, in: c)
             Drawing.vectors(marks, in: c)
             if let selected = editor.selected, owner.caption == nil {
                 c.setStrokeColor(Brand.mint.cgColor)

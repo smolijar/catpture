@@ -11,6 +11,7 @@ enum Command: Hashable {
     var activate: () -> Void = {}
     var secondary: () -> Void = {}
     var doubleClickOpensColors = false
+    var isColorPicker = false
     var selected = false { didSet { paint() } }
     var primary = false { didSet { paint() } }
     private var hovered = false
@@ -71,15 +72,30 @@ enum Command: Hashable {
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         guard let marker else { return }
-        let circle = NSBezierPath(ovalIn: CGRect(x: bounds.midX - 8, y: bounds.midY - 8, width: 16, height: 16))
+        let x = isColorPicker ? bounds.midX - 4 : bounds.midX
+        let y = bounds.midY
+        let swatch = CGRect(x: x - 8, y: y - 8, width: 16, height: 16)
+        let shape = isColorPicker ? NSBezierPath(roundedRect: swatch, xRadius: 4, yRadius: 4)
+                                  : NSBezierPath(ovalIn: swatch)
         (NSColor(cgColor: marker.cgColor) ?? .white).setFill()
-        circle.fill()
+        shape.fill()
         NSColor.white.withAlphaComponent(0.55).setStroke()
-        circle.stroke()
+        shape.stroke()
+        if isColorPicker {
+            let chevron = NSBezierPath()
+            chevron.move(to: CGPoint(x: x + 12, y: y + 1))
+            chevron.line(to: CGPoint(x: x + 15, y: y - 2))
+            chevron.line(to: CGPoint(x: x + 18, y: y + 1))
+            chevron.lineWidth = 1.6
+            chevron.lineJoinStyle = .round
+            chevron.lineCapStyle = .round
+            NSColor.white.withAlphaComponent(0.82).setStroke()
+            chevron.stroke()
+        }
         if marker == .original {
             let path = NSBezierPath()
-            path.move(to: CGPoint(x: bounds.midX - 5, y: bounds.midY + 5))
-            path.line(to: CGPoint(x: bounds.midX + 5, y: bounds.midY - 5))
+            path.move(to: CGPoint(x: x - 5, y: y + 5))
+            path.line(to: CGPoint(x: x + 5, y: y - 5))
             path.lineWidth = 2
             NSColor.white.setStroke()
             path.stroke()
@@ -88,6 +104,30 @@ enum Command: Hashable {
 }
 
 @MainActor final class ToolShelf: NSView {
+    // Break a solid block into progressively smaller pixels toward the upper right.
+    private static let pixelateIcon: NSImage = {
+        let icon = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
+            func tile(_ x: CGFloat, _ y: CGFloat, _ side: CGFloat, _ opacity: CGFloat = 1) {
+                NSColor.black.withAlphaComponent(opacity).setFill()
+                let rect = CGRect(x: x, y: y, width: side, height: side)
+                NSBezierPath(roundedRect: rect, xRadius: 0.6, yRadius: 0.6).fill()
+            }
+            tile(0, 0, 8)
+            tile(9, 0, 5)
+            tile(15, 0, 3, 0.75)
+            tile(0, 9, 5)
+            tile(0, 15, 3, 0.75)
+            tile(6, 10, 4, 0.75)
+            tile(10, 6, 4)
+            tile(15, 10, 3, 0.6)
+            tile(10, 15, 3)
+            tile(16, 16, 2, 0.8)
+            return true
+        }
+        icon.isTemplate = true
+        return icon
+    }()
+
     private var buttons = [Command: ShelfButton]()
     private var x: CGFloat = 7
     var action: (Command) -> Void = { _ in }
@@ -127,11 +167,14 @@ enum Command: Hashable {
             add(.target(.window), "macwindow", "Choose a window  W")
             divider()
             add(.tool(.select), "cursorarrow", "Select and move objects  1  •  Double-click text to edit")
-            add(.tool(.pixelate), "square.grid.3x3.fill", "Pixelate  2")
+            add(.tool(.pixelate), nil, "Pixelate  2")
+            buttons[.tool(.pixelate)]?.image = Self.pixelateIcon
+            buttons[.tool(.pixelate)]?.imagePosition = .imageOnly
             add(.tool(.arrow), "arrow.up.right", "Arrow  3")
             add(.tool(.box), "rectangle", "Box  4")
             add(.tool(.text), "textformat", "Text  T")
-            add(.swatch, nil, "Marker colors  •  Right-click to choose")
+            add(.swatch, nil, "Marker colors  •  Right-click to choose", width: 40)
+            buttons[.swatch]?.isColorPicker = true
             divider()
             add(.undo, "arrow.uturn.backward", "Undo  ⌘Z")
             add(.redo, "arrow.uturn.forward", "Redo  ⇧⌘Z")

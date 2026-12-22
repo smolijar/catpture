@@ -60,7 +60,7 @@ private let screen = Display(id: 5, frame: CGRect(x: 0, y: 0, width: 1440, heigh
     #expect(editor.visibleMarks.first?.brush.size == 20)
     editor.finish()
     #expect(editor.marks.first?.brush.marker == .red)
-    #expect(editor.marks.first?.end == CGPoint(x: 500, y: 500))
+    #expect(editor.marks.first?.end == CGPoint(x: 800, y: 540))
     editor.undo()
     #expect(editor.marks.isEmpty && editor.canRedo)
     editor.redo()
@@ -70,6 +70,66 @@ private let screen = Display(id: 5, frame: CGRect(x: 0, y: 0, width: 1440, heigh
     #expect(editor.brush.size == 1)
     editor.choose(.pixelate)
     #expect(editor.brush.size == 20)
+}
+
+@Test func drawingAcrossTheCropPreservesCoordinatesAndUndo() throws {
+    let left = Display(id: 7, frame: CGRect(x: -600, y: 0, width: 600, height: 900), scale: 1)
+    let area = CGRect(x: 100, y: 100, width: 300, height: 200)
+    var editor = Editor(desktop: Desktop([left, screen]))
+    editor.setRegion(area)
+    #expect(editor.brush.marker == .magenta)
+    let start = CGPoint(x: -50, y: 140)
+    let end = CGPoint(x: 520, y: 250)
+    for tool in [Tool.arrow, .box, .pixelate] {
+        let before = editor.marks
+        editor.choose(tool)
+        editor.begin(at: start)
+        editor.update(to: end)
+        #expect(editor.isDrawing && editor.visibleMarks.last?.end == end)
+        editor.finish()
+        #expect(editor.selection == area)
+        let mark = try #require(editor.marks.last)
+        #expect(mark.start == start && mark.end == end)
+        editor.undo()
+        #expect(editor.marks == before)
+        editor.redo()
+        #expect(editor.marks == before + [mark])
+    }
+
+    // Grips still resize while a drawing tool is active.
+    let marks = editor.marks
+    editor.begin(at: CGPoint(x: 400, y: 200))
+    editor.update(to: CGPoint(x: 600, y: 200))
+    editor.finish()
+    #expect(editor.selection?.maxX == 600)
+    #expect(editor.marks == marks)
+    editor.choose(.select)
+    editor.begin(at: CGPoint(x: 760, y: 340))
+    editor.update(to: CGPoint(x: 940, y: 430))
+    editor.finish()
+    #expect(editor.marks.isEmpty && !editor.canUndo)
+}
+
+@Test func clippedArrowMovesWithoutJumpingBackInside() throws {
+    var editor = Editor(desktop: Desktop([screen]))
+    let crop = CGRect(x: 200, y: 120, width: 300, height: 200)
+    editor.setRegion(crop)
+    editor.choose(.arrow)
+    editor.begin(at: CGPoint(x: 120, y: 210))
+    editor.update(to: CGPoint(x: 580, y: 212), constrain: true)
+    editor.finish()
+    let original = try #require(editor.marks.first)
+    #expect(original.end == CGPoint(x: 580, y: 210))
+    editor.choose(.select)
+    #expect(editor.object(at: original.start) == nil)
+    editor.begin(at: CGPoint(x: 300, y: 210))
+    editor.update(to: CGPoint(x: 310, y: 215))
+    editor.finish()
+    #expect(editor.selection == crop)
+    #expect(editor.selected?.start == CGPoint(x: 130, y: 215))
+    #expect(editor.selected?.end == CGPoint(x: 590, y: 215))
+    editor.undo()
+    #expect(editor.marks == [original])
 }
 
 @Test func mediaSizingAndTimeLimit() {

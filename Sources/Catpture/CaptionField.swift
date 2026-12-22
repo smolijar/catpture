@@ -7,14 +7,12 @@ import CaptureKit
     let index: Int?
     let anchor: CGPoint
     private(set) var brush: Brush
-    private let area: CGRect
     private let display: CGRect
 
-    init(index: Int?, anchor: CGPoint, value: String, brush: Brush, area: CGRect, display: CGRect) {
+    init(index: Int?, anchor: CGPoint, value: String, brush: Brush, display: CGRect) {
         self.index = index
         self.anchor = anchor
         self.brush = brush
-        self.area = area
         self.display = display
         super.init(frame: .zero)
         isBordered = false
@@ -47,12 +45,10 @@ import CaptureKit
 
     private func layoutField() {
         font = .boldSystemFont(ofSize: CGFloat(brush.size))
-        let available = area.intersection(display)
-        let bounds = available.width >= 120 && available.height >= 44 ? available : display
-        let height = min(bounds.height, ceil(font!.boundingRectForFont.height) + 10)
+        let height = min(display.height, ceil(font!.boundingRectForFont.height) + 10)
         let box = CGRect(x: anchor.x, y: anchor.y - height,
-                         width: min(bounds.width, max(220, min(440, bounds.maxX - anchor.x))), height: height)
-            .keepingInside(bounds)
+                         width: min(display.width, max(220, min(440, display.maxX - anchor.x))), height: height)
+            .keepingInside(display)
         frame = box.offsetBy(dx: -display.minX, dy: -display.minY)
     }
 

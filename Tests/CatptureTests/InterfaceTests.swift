@@ -53,6 +53,7 @@ import Testing
     session.begin(CGPoint(x: 190, y: 260))
     session.drag(CGPoint(x: 320, y: 405), shift: false, finished: true)
     session.perform(.tool(.arrow))
+    #expect(session.editor.brush.marker == .magenta)
     session.begin(CGPoint(x: 395, y: 465))
     session.drag(CGPoint(x: 304, y: 371), shift: false, finished: true)
     session.perform(.swatch)
@@ -62,6 +63,19 @@ import Testing
     for shelf in shelves { #expect(rect.contains(shelf.frame)) }
     try snapshot(window, "overlay")
     session.perform(.color(.cyan))
+    let crop = session.editor.selection
+    session.perform(.tool(.text))
+    let outside = CGPoint(x: 62, y: 250)
+    #expect(session.cursor(at: outside) == .iBeam)
+    session.begin(outside)
+    let crossing = try #require(session.caption)
+    crossing.stringValue = "Across the edge"
+    session.endCaption(commit: true)
+    #expect(session.editor.selection == crop)
+    #expect(session.editor.selected?.start == outside)
+    session.begin(CGPoint(x: 130, y: 236), clicks: 2)
+    #expect(session.caption?.anchor == outside)
+    session.endCaption(commit: false)
     session.perform(.target(.screen))
     session.point(at: CGPoint(x: 100, y: 50))
     #expect(session.highlighted == display.frame)

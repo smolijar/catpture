@@ -18,7 +18,7 @@ public enum Tool: Int, CaseIterable, Sendable {
 }
 
 public enum Marker: CaseIterable, Sendable {
-    case original, red, orange, yellow, green, cyan, blue, purple, pink, white, black
+    case original, red, orange, yellow, green, cyan, blue, purple, magenta, pink, white, black
 
     public var rgb: UInt32 {
         switch self {
@@ -30,6 +30,7 @@ public enum Marker: CaseIterable, Sendable {
         case .cyan: return 0x24EBFF
         case .blue: return 0x3466FF
         case .purple: return 0xA97AFF
+        case .magenta: return 0xFF21DF
         case .pink: return 0xFF43AD
         case .white: return 0xFFFFFF
         case .black: return 0x080910
@@ -117,7 +118,7 @@ public struct Editor {
     private var history = [Change]()
     private var undone = [Change]()
     private var brushes: [Tool: Brush] = [.pixelate: .init(size: 14, marker: .original),
-                                         .arrow: .init(size: 4, marker: .red),
+                                         .arrow: .init(size: 4, marker: .magenta),
                                          .box: .init(size: 3, marker: .yellow),
                                          .text: .init(size: 24, marker: .white)]
     private var drag: Drag?
@@ -157,10 +158,10 @@ public struct Editor {
 
     public mutating func setText(_ text: String, at origin: CGPoint, size: CGSize,
                                  brush: Brush, replacing index: Int? = nil) {
-        guard !isDragging, let selection, !text.isEmpty,
+        guard !isDragging, selection != nil, !text.isEmpty,
               index.map({ marks.indices.contains($0) && marks[$0].tool == .text }) ?? true else { return }
         let rect = CGRect(x: origin.x, y: origin.y - size.height, width: size.width, height: size.height)
-            .keepingInside(selection)
+            .keepingInside(desktop.bounds)
         let mark = Mark(tool: .text, start: CGPoint(x: rect.minX, y: rect.maxY),
                         end: CGPoint(x: rect.maxX, y: rect.minY), brush: brush, text: text)
         let i = index ?? marks.count
@@ -236,13 +237,15 @@ public struct Editor {
         let p = snapped(p)
         if let rect = selection, let handle = handle(at: p) {
             drag = .resizing(rect, handle)
-        } else if let rect = selection, rect.contains(p) {
-            if !move, tool == .select, let i = object(at: p) {
+        } else if selection != nil, !move, tool != .select {
+            // Annotations live on the frozen desktop. Only rendering clips them to the crop.
+            guard tool != .text else { return }
+            drag = .drawing(Mark(tool: tool, start: p, end: p, brush: brush))
+        } else if let rect = selection, move || rect.contains(p) {
+            if !move, let i = object(at: p) {
                 selectedIndex = i
                 drag = .object(i, marks[i], p)
-            } else if tool == .select || move { drag = .moving(rect, p) }
-            else if tool == .text { return }
-            else { drag = .drawing(Mark(tool: tool, start: p, end: p, brush: brush)) }
+            } else { drag = .moving(rect, p) }
         } else {
             // A stray click outside should not throw away previous work.
             drag = .selecting(p)
@@ -268,10 +271,8 @@ public struct Editor {
             let next = handle.dragging(original, to: p)
             if desktop.displays.contains(where: { !$0.frame.intersection(next).isEmpty }) { selection = next }
         case let .object(i, original, anchor):
-            guard let selection else { return }
-            marks[i] = p == anchor ? original : original.moved(from: anchor, to: p, within: selection)
+            marks[i] = p == anchor ? original : original.moved(from: anchor, to: p, within: desktop.bounds)
         case .drawing(var mark):
-            guard let rect = selection else { return }
             var end = p
             if constrain && tool == .arrow {
                 let dx = p.x - mark.start.x, dy = p.y - mark.start.y
@@ -279,7 +280,7 @@ public struct Editor {
                 end = CGPoint(x: mark.start.x + cos(angle) * hypot(dx, dy),
                               y: mark.start.y + sin(angle) * hypot(dx, dy))
             }
-            mark.end = snapped(end, in: rect)
+            mark.end = snapped(end)
             drag = .drawing(mark)
         case nil: break
         }
@@ -312,8 +313,8 @@ public struct Editor {
         history.append(edit)
     }
 
-    private func snapped(_ point: CGPoint, in region: CGRect? = nil) -> CGPoint {
-        let rect = region ?? desktop.bounds
+    private func snapped(_ point: CGPoint) -> CGPoint {
+        let rect = desktop.bounds
         return CGPoint(x: min(rect.maxX, max(point.x.rounded(), rect.minX)),
                        y: min(rect.maxY, max(point.y.rounded(), rect.minY)))
     }
