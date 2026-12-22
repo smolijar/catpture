@@ -15,24 +15,41 @@ cleanup() {
     rm -rf "$work"
 }
 trap cleanup EXIT
+echo 'Creating isolated signing keychain'
 unlock=$(/usr/bin/openssl rand -hex 32)
 security create-keychain -p "$unlock" "$chain"
+security set-keychain-settings -lut 1800 "$chain"
 security unlock-keychain -p "$unlock" "$chain"
 printf '%s' "$archive" | /usr/bin/base64 -D > "$work/identity.p12"
+echo 'Importing release identity'
 security import "$work/identity.p12" -k "$chain" -f pkcs12 -P "$password" -x -T /usr/bin/codesign
 unset archive password
-security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$unlock" "$chain" >/dev/null
+echo 'Configuring codesign access'
+security set-key-partition-list -S apple-tool:,apple:,codesign: -k "$unlock" "$chain" >/dev/null
 unset unlock
+if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+    # Hosted macOS runners can have an empty user search list. Add only our
+    # temporary keychain, which delete-keychain removes again on exit.
+    python3 - "$chain" <<'PY'
+import shlex, subprocess, sys
+current = shlex.split(subprocess.check_output(["security", "list-keychains", "-d", "user"], text=True))
+subprocess.run(["security", "list-keychains", "-d", "user", "-s", sys.argv[1],
+                *(k for k in current if k != sys.argv[1])], check=True)
+PY
+fi
+echo 'Checking certificate fingerprint and matching private key'
 security find-certificate -p "$chain" | /usr/bin/openssl x509 -outform der -out "$work/cert.der"
 expected=$(plutil -extract certificateSHA256 raw -o - Resources/Release.json)
 [[ "$(shasum -a 256 "$work/cert.der" | cut -d' ' -f1)" == "$expected" ]] || {
     echo 'Release certificate changed. Refusing to sign.' >&2; exit 1
 }
-# codesign accepts the SHA-1 fingerprint as an identity selector.
-identity=$(shasum -a 1 "$work/cert.der" | cut -d' ' -f1)
+# Use the exact identity selector returned by macOS, including self-signed identities.
+identity=$(security find-identity -p codesigning "$chain" | awk '/^[[:space:]]*[0-9]+\)/ {print $2}')
+[[ "$identity" =~ ^[[:xdigit:]]{40}$ ]] || { echo 'Expected exactly one code signing identity.' >&2; exit 1; }
 app=.build/distribution/Catpture.app
 framework="$app/Contents/Frameworks/Sparkle.framework"
 sign() {
+    echo "Signing ${!#}"
     codesign --force --keychain "$chain" --sign "$identity" --timestamp=none "$@"
 }
 for service in "$framework"/Versions/B/XPCServices/*.xpc; do
