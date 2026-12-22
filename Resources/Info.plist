@@ -18,5 +18,7 @@
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>NSScreenCaptureUsageDescription</key>
     <string>Catpture freezes displays for area selection and records the region you choose.</string>
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>Catpture records system sound with MP4 video when you enable Capture audio.</string>
 </dict>
 </plist>

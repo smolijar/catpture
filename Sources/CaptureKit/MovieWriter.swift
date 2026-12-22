@@ -7,12 +7,14 @@ import CoreImage
 final class MovieWriter {
     let writer: AVAssetWriter
     let input: AVAssetWriterInput
+    let audioInput: AVAssetWriterInput?
     let adaptor: AVAssetWriterInputPixelBufferAdaptor
     let pixels: Pixels
     lazy var context = CIContext(options: [.cacheIntermediates: false, .workingColorSpace: NSNull()])
+    private var lastFrame: CVPixelBuffer?
     private(set) var lastTime: CMTime = .invalid
 
-    init(url: URL, pixels: Pixels, bitrate: Int, realtime: Bool) throws {
+    init(url: URL, pixels: Pixels, bitrate: Int, realtime: Bool, audio: Bool = false) throws {
         self.pixels = pixels
         writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
         let compression: [String: Any] = [
@@ -32,6 +34,18 @@ final class MovieWriter {
         ])
         guard writer.canAdd(input) else { throw CaptureError("These recording dimensions are unsupported.") }
         writer.add(input)
+        if audio {
+            let sound = AVAssetWriterInput(mediaType: .audio, outputSettings: [
+                AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 48_000,
+                AVNumberOfChannelsKey: 2, AVEncoderBitRateKey: 128_000
+            ])
+            sound.expectsMediaDataInRealTime = realtime
+            guard writer.canAdd(sound) else { throw CaptureError("Cannot add system audio to the MP4.") }
+            writer.add(sound)
+            audioInput = sound
+        } else {
+            audioInput = nil
+        }
         guard writer.startWriting() else { throw writer.error ?? CaptureError("Could not start the video encoder.") }
         writer.startSession(atSourceTime: .zero)
     }
@@ -41,6 +55,7 @@ final class MovieWriter {
             throw writer.error ?? CaptureError("The video encoder stopped accepting frames.")
         }
         lastTime = time
+        if audioInput != nil { lastFrame = buffer }
     }
 
     func append(_ image: CIImage, at time: CMTime) throws {
@@ -52,13 +67,41 @@ final class MovieWriter {
         try append(buffer, at: time)
     }
 
+    // ScreenCaptureKit delivers PCM in host time. The video timeline starts at zero.
+    func appendAudio(_ sample: CMSampleBuffer, since start: CMTime) throws {
+        guard let audioInput, sample.isValid, sample.dataReadiness == .ready, sample.numSamples > 0 else { return }
+        guard writer.status == .writing else { throw writer.error ?? CaptureError("Audio recording stopped.") }
+        guard audioInput.isReadyForMoreMediaData else { return }
+        var timing = try sample.sampleTimingInfo(at: 0)
+        timing.presentationTimeStamp = sample.presentationTimeStamp - start
+        guard timing.presentationTimeStamp.isNumeric, timing.presentationTimeStamp >= .zero else { return }
+        timing.decodeTimeStamp = .invalid
+        let adjusted = try CMSampleBuffer(copying: sample, withNewTiming: [timing])
+        guard audioInput.append(adjusted) else {
+            throw writer.error ?? CaptureError("Could not write system audio.")
+        }
+    }
+
     func finish(at end: CMTime, completion: @escaping (Result<URL, Error>) -> Void) {
         guard lastTime.isValid else {
             writer.cancelWriting()
             completion(.failure(CaptureError("No video frames arrived. Try recording a little longer.")))
             return
         }
-        writer.endSession(atSourceTime: max(end, lastTime + CMTime(value: 1, timescale: 600)))
+        let tick = CMTime(value: 1, timescale: 600)
+        let stop = max(end, lastTime + tick)
+        audioInput?.markAsFinished()
+        // With two inputs the MP4 writer can end a static video at its last
+        // change. Reuse that frame once to cover the time through Stop.
+        if let lastFrame, stop - tick > lastTime, input.isReadyForMoreMediaData,
+           !adaptor.append(lastFrame, withPresentationTime: stop - tick) {
+            let error = writer.error ?? CaptureError("Could not write the final frame.")
+            if writer.status == .writing { writer.cancelWriting() }
+            completion(.failure(error))
+            return
+        }
+        lastFrame = nil
+        writer.endSession(atSourceTime: stop)
         input.markAsFinished()
         writer.finishWriting { [writer] in
             if writer.status == .completed { completion(.success(writer.outputURL)) }

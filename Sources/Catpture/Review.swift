@@ -16,6 +16,7 @@ extension Int {
     @Published private(set) var format: Format
     @Published private(set) var output: Pixels
     @Published private(set) var quality: Quality?
+    @Published private(set) var includeAudio: Bool
     @Published private(set) var prepared: URL?
     @Published private(set) var progress: Double?
     @Published var error: String?
@@ -29,18 +30,33 @@ extension Int {
         self.format = format
         output = format == .gif ? info.pixels.fitting(width: 960, height: 960) : info.pixels
         quality = format == .gif ? .balanced : nil
+        includeAudio = info.hasAudio
         player = AVPlayer(url: source)
         player.actionAtItemEnd = .pause
+        player.isMuted = format == .gif || !includeAudio
     }
 
-    var ready: URL? { quality == nil ? source : prepared }
+    var ready: URL? {
+        // A muted preview must never copy the original file with its soundtrack.
+        format == .mp4 && quality == nil && includeAudio == info.hasAudio ? source : prepared
+    }
+
+    func changeAudio(_ enabled: Bool) {
+        guard format == .mp4, info.hasAudio, includeAudio != enabled else { return }
+        player.pause()
+        reset()
+        includeAudio = enabled
+        player.isMuted = !enabled
+    }
 
     var sizeLabel: String {
         if let file = ready, let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize {
             return size.fileSize
         }
-        if let quality, format == .mp4 {
-            return "≈ " + Int(info.seconds * Double(quality.bitrate(for: output)) / 8).fileSize
+        if format == .mp4 {
+            let videoBytes = quality.map { Int(info.seconds * Double($0.bitrate(for: output)) / 8) }
+                ?? max(0, info.bytes - info.audioBytes)
+            return "≈ " + (videoBytes + (includeAudio ? info.audioBytes : 0)).fileSize
         }
         return "Prepare for exact size"
     }
@@ -49,6 +65,7 @@ extension Int {
         guard format != value else { return }
         reset()
         format = value
+        player.isMuted = value == .gif || !includeAudio
         quality = value == .gif ? .balanced : nil
         output = value == .gif ? info.pixels.fitting(width: 960, height: 960) : info.pixels
     }
@@ -73,15 +90,15 @@ extension Int {
             onSave(ready, format)
             return
         }
-        guard let quality, task == nil else { return }
+        guard task == nil else { return }
         error = nil
         progress = 0
         let url = source.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
             .appendingPathExtension(format.fileExtension)
-        task = Task { [weak self, source, format, output] in
+        task = Task { [weak self, source, format, output, quality, includeAudio] in
             do {
                 try await Exporter.encode(source: source, destination: url, format: format,
-                                          output: output, quality: quality) { [weak self] value in
+                                          output: output, quality: quality, includeAudio: includeAudio) { [weak self] value in
                     Task { @MainActor in
                         if self?.progress != nil { self?.progress = value }
                     }
@@ -215,6 +232,20 @@ struct ReviewView: View {
                         }
                     }.labelsHidden().pickerStyle(.segmented).frame(width: 385)
                 }.frame(height: 46)
+                Divider()
+                HStack(spacing: 10) {
+                    Text("Include audio").fontWeight(.medium)
+                    Spacer()
+                    if model.format == .gif {
+                        Text("GIFs are silent").foregroundStyle(Brand.muted)
+                    } else if !model.info.hasAudio {
+                        Text("No audio recorded").foregroundStyle(Brand.muted)
+                    }
+                    Toggle("Include audio", isOn: Binding(
+                        get: { model.format == .mp4 && model.includeAudio }, set: model.changeAudio
+                    )).labelsHidden().toggleStyle(.switch).controlSize(.small)
+                        .disabled(model.format != .mp4 || !model.info.hasAudio)
+                }.frame(height: 42)
             }.disabled(model.progress != nil)
             if let error = model.error { Text(error).font(.caption).foregroundStyle(.orange) }
             HStack(spacing: 15) {

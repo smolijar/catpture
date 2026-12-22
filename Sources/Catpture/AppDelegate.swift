@@ -54,7 +54,10 @@ import UniformTypeIdentifiers
 
     func applicationDidBecomeActive(_ notification: Notification) {
         mediaClipboard.discardIfReplaced()
-        if settings?.isVisible == true { preferences.screenAccess.refresh(preflight: CGPreflightScreenCaptureAccess()) }
+        if settings?.isVisible == true {
+            preferences.refreshLoginStatus()
+            preferences.screenAccess.refresh(preflight: CGPreflightScreenCaptureAccess())
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -171,6 +174,7 @@ import UniformTypeIdentifiers
             settings = darkWindow("Catpture Settings", view: view)
             settings?.delegate = self
         }
+        preferences.refreshLoginStatus()
         preferences.screenAccess.refresh(preflight: CGPreflightScreenCaptureAccess())
         settings?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -344,7 +348,9 @@ import UniformTypeIdentifiers
                 let url = try Files.temporaryMovie()
                 temp = url
                 let stream = try await ScreenRecorder.prepare(desktop: desktop, rect: rect, marks: marks,
-                                                              cursor: preferences.cursor, url: url, picked: picked) { [weak self] result in
+                                                              cursor: preferences.cursor,
+                                                              audio: preferences.captureAudio && format == .mp4,
+                                                              url: url, picked: picked) { [weak self] result in
                     Task { @MainActor in
                         self?.finishedRecording(result, format: format, temp: url)
                     }

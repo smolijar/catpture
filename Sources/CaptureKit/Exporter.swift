@@ -8,6 +8,8 @@ public struct MovieInfo {
     public let pixels: Pixels
     public let seconds: Double
     public let bytes: Int
+    public let audioBytes: Int
+    public var hasAudio: Bool { audioBytes > 0 }
 
     public static func read(_ url: URL) async throws -> MovieInfo {
         let asset = AVURLAsset(url: url)
@@ -17,19 +19,39 @@ public struct MovieInfo {
         let size = try await track.load(.naturalSize)
         let duration = try await asset.load(.duration).seconds
         guard duration.isFinite, duration > 0 else { throw CaptureError("The recording is empty.") }
+        var audioBytes = 0
+        if let sound = try await asset.loadTracks(withMediaType: .audio).first {
+            let range = try await sound.load(.timeRange)
+            let rate = try await sound.load(.estimatedDataRate)
+            if range.duration.isNumeric, range.duration > .zero {
+                audioBytes = max(1, Int(range.duration.seconds * Double(rate.isFinite ? rate : 0) / 8))
+            }
+        }
         return try MovieInfo(pixels: Pixels(Int(size.width), Int(size.height)), seconds: duration,
-                             bytes: url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
+                             bytes: url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0, audioBytes: audioBytes)
     }
 }
 
 public enum Exporter {
-    public static func encode(source: URL, destination: URL, format: Format, output: Pixels, quality: Quality,
+    public static func encode(source: URL, destination: URL, format: Format, output: Pixels, quality: Quality?,
+                              includeAudio: Bool = true,
                               progress: @escaping (Double) -> Void) async throws {
         let asset = AVURLAsset(url: source)
         guard let track = try await asset.loadTracks(withMediaType: .video).first else {
             throw CaptureError("The recording has no video track.")
         }
         let duration = try await asset.load(.duration)
+        let sound = format == .mp4 && includeAudio ? try await asset.loadTracks(withMediaType: .audio).first : nil
+        guard let quality else {
+            guard format == .mp4 else { throw CaptureError("Choose a GIF quality.") }
+            // Removing the original soundtrack doesn't require another video encode.
+            try await writeTracks(video: track, audio: sound, duration: duration, to: destination)
+            progress(1)
+            return
+        }
+        let videoURL = sound == nil ? destination : destination.deletingLastPathComponent()
+            .appendingPathComponent(UUID().uuidString).appendingPathExtension("mp4")
+        defer { if videoURL != destination { try? FileManager.default.removeItem(at: videoURL) } }
         let reader = try AVAssetReader(asset: asset)
         let frames = AVAssetReaderTrackOutput(track: track, outputSettings: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
@@ -39,7 +61,7 @@ public enum Exporter {
         guard reader.startReading() else { throw reader.error ?? CaptureError("Cannot open the recording.") }
         defer { reader.cancelReading() }
 
-        let movie = format == .mp4 ? try MovieWriter(url: destination, pixels: output,
+        let movie = format == .mp4 ? try MovieWriter(url: videoURL, pixels: output,
                                                       bitrate: quality.bitrate(for: output), realtime: false) : nil
         let gif = format == .gif ? try GIFSink(url: destination, fps: quality.gifFPS) : nil
         var lastProgress = -1
@@ -67,7 +89,7 @@ public enum Exporter {
                 let percent = Int(time.seconds * 100 / duration.seconds)
                 if percent > lastProgress {
                     lastProgress = percent
-                    progress(Double(percent) / 100)
+                    progress(Double(percent) / 100 * (sound == nil ? 1 : 0.95))
                 }
             }
             if reader.status == .failed { throw reader.error ?? CaptureError("Could not decode the recording.") }
@@ -76,6 +98,14 @@ public enum Exporter {
                 let _: URL = try await withCheckedThrowingContinuation { continuation in
                     movie.finish(at: duration) { continuation.resume(with: $0) }
                 }
+                if let sound {
+                    try Task.checkCancellation()
+                    let resized = AVURLAsset(url: videoURL)
+                    guard let video = try await resized.loadTracks(withMediaType: .video).first else {
+                        throw CaptureError("Could not read the compressed video.")
+                    }
+                    try await writeTracks(video: video, audio: sound, duration: duration, to: destination)
+                }
             }
             try gif?.finish(duration: duration.seconds)
             progress(1)
@@ -83,6 +113,23 @@ public enum Exporter {
             if let movie, movie.writer.status == .writing { movie.writer.cancelWriting() }
             throw error
         }
+    }
+
+    /// Preserve the source AAC packets and their offset from the first video frame.
+    private static func writeTracks(video: AVAssetTrack, audio: AVAssetTrack?, duration: CMTime, to url: URL) async throws {
+        let composition = AVMutableComposition()
+        let timeline = CMTimeRange(start: .zero, duration: duration)
+        for track in [video, audio].compactMap({ $0 }) {
+            guard let output = composition.addMutableTrack(withMediaType: track.mediaType,
+                                                           preferredTrackID: kCMPersistentTrackID_Invalid) else {
+                throw CaptureError("Could not assemble the MP4 tracks.")
+            }
+            let range = try await track.load(.timeRange).intersection(timeline)
+            try output.insertTimeRange(range, of: track, at: range.start)
+        }
+        guard let session = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetPassthrough)
+        else { throw CaptureError("Could not prepare the MP4.") }
+        try await session.export(to: url, as: .mp4)
     }
 }
 

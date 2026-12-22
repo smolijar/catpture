@@ -92,7 +92,10 @@ import Testing
     #expect(session.editor.selection == front)
     #expect(WindowTarget.appKitRect(CGRect(x: -99, y: -70, width: 50, height: 200), primaryTop: 900)
             == CGRect(x: -99, y: 770, width: 50, height: 200))
-    let preferences = Preferences(registerShortcut: false)
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let preferences = Preferences(registerShortcut: false, defaults: defaults)
     let settings = darkWindow("Settings", view: SettingsView(prefs: preferences, capture: {}, access: {}))
     let view = try #require(settings.contentView)
     #expect(view.fittingSize.width >= 500)

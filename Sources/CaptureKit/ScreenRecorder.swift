@@ -15,12 +15,12 @@ public final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
     private let composite: Composite
     private let movie: MovieWriter
     private let completion: Completion
-    private var started = DispatchTime.now()
+    private var startTime = CMTime.invalid
     private var ended = false
     private var writePending = false
     private var deadline: TimeInterval = 0
 
-    public static func prepare(desktop: Desktop, rect: CGRect, marks: [Mark], cursor: Bool,
+    public static func prepare(desktop: Desktop, rect: CGRect, marks: [Mark], cursor: Bool, audio: Bool = false,
                                url: URL, picked: SCContentFilter? = nil,
                                completion: @escaping Completion) async throws -> ScreenRecorder {
         var filters = [UInt32: SCContentFilter]()
@@ -36,11 +36,11 @@ public final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
                 filters[display.displayID] = SCContentFilter(display: display, excludingApplications: own, exceptingWindows: [])
             }
         }
-        return try ScreenRecorder(desktop: desktop, rect: rect, marks: marks, cursor: cursor, filters: filters,
+        return try ScreenRecorder(desktop: desktop, rect: rect, marks: marks, cursor: cursor, audio: audio, filters: filters,
                                   url: url, completion: completion)
     }
 
-    private init(desktop: Desktop, rect: CGRect, marks: [Mark], cursor: Bool, filters: [UInt32: SCContentFilter],
+    private init(desktop: Desktop, rect: CGRect, marks: [Mark], cursor: Bool, audio: Bool, filters: [UInt32: SCContentFilter],
                  url: URL, completion: @escaping Completion) throws {
         let native = Pixels(rect: rect, scale: desktop.scale(in: rect))
         // Stay within a 4K encoder budget, even for panoramic and portrait selections.
@@ -55,9 +55,10 @@ public final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
         guard !slices.isEmpty else { throw CaptureError("The selection is outside all connected displays.") }
         composite = try Composite(rect: rect, output: pixels, marks: marks)
         self.completion = completion
-        movie = try MovieWriter(url: url, pixels: pixels, bitrate: Quality.high.bitrate(for: pixels), realtime: true)
+        movie = try MovieWriter(url: url, pixels: pixels, bitrate: Quality.high.bitrate(for: pixels),
+                                realtime: true, audio: audio)
         super.init()
-        for slice in slices {
+        for (index, slice) in slices.enumerated() {
             guard let filter = filters[slice.display.id] else {
                 movie.writer.cancelWriting()
                 throw CaptureError("The selected display disconnected.")
@@ -71,8 +72,16 @@ public final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
             config.colorSpaceName = CGColorSpace.sRGB
             config.minimumFrameInterval = CMTime(value: 1, timescale: 30)
             config.queueDepth = 4
+            // System audio is shared across displays. Capture it exactly once.
+            if audio && index == 0 {
+                config.capturesAudio = true
+                config.excludesCurrentProcessAudio = true
+                config.sampleRate = 48_000
+                config.channelCount = 2
+            }
             let stream = SCStream(filter: filter, configuration: config, delegate: self)
             try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
+            if config.capturesAudio { try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: queue) }
             streams.append(stream)
         }
     }
@@ -80,8 +89,8 @@ public final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
     public func start(limitSeconds: Int) {
         queue.async { [self] in
             deadline = Double(limitSeconds)
-            started = .now()
-            queue.asyncAfter(deadline: started + .seconds(limitSeconds)) { [weak self] in self?.end() }
+            startTime = CMClockGetTime(CMClockGetHostTimeClock())
+            queue.asyncAfter(deadline: .now() + .seconds(limitSeconds)) { [weak self] in self?.end() }
             for stream in streams {
                 stream.startCapture { [weak self] error in
                     if let error { self?.stop(error: error) }
@@ -95,7 +104,7 @@ public final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     private var elapsed: TimeInterval {
-        Double(DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1e9
+        (CMClockGetTime(CMClockGetHostTimeClock()) - startTime).seconds
     }
 
     private func end(_ error: Error? = nil) {
@@ -104,6 +113,9 @@ public final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
         let end = CMTime(seconds: min(elapsed, deadline), preferredTimescale: 600)
         for stream in streams {
             try? stream.removeStreamOutput(self, type: .screen)
+            if movie.audioInput != nil && stream === streams.first {
+                try? stream.removeStreamOutput(self, type: .audio)
+            }
             stream.stopCapture { _ in }
         }
         latest.removeAll()
@@ -122,6 +134,11 @@ public final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
     public func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
         guard !ended else { return }
         guard elapsed < deadline else { end(); return }
+        if type == .audio {
+            do { try movie.appendAudio(sample, since: startTime) }
+            catch { end(error) }
+            return
+        }
         guard type == .screen, sample.isValid,
               let info = (CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false)
                           as? [[SCStreamFrameInfo: Any]])?.first,

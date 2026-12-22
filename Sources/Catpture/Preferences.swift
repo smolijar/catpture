@@ -1,6 +1,7 @@
 import AppKit
 import Carbon.HIToolbox
 import CaptureCore
+import ServiceManagement
 import SwiftUI
 
 struct Shortcut: Codable, Equatable {
@@ -63,20 +64,35 @@ private final class GlobalShortcut {
     }
 }
 
+protocol LoginService {
+    var status: SMAppService.Status { get }
+    func register() throws
+    func unregister() throws
+}
+
+extension SMAppService: LoginService {}
+
 @MainActor final class Preferences: ObservableObject {
-    let history = HistoryStore()
+    private let defaults: UserDefaults
+    private let loginService: LoginService
+    let history: HistoryStore
+    @Published private(set) var loginStatus: SMAppService.Status = .notRegistered
+    @Published private(set) var loginError: String?
     @Published private(set) var shortcut: Shortcut
     @Published private(set) var hasShortcut = false
     @Published private(set) var listening = false
     @Published private(set) var warning: String?
     @Published var minutes: Int {
-        didSet { UserDefaults.standard.set(minutes, forKey: "minutes") }
+        didSet { defaults.set(minutes, forKey: "minutes") }
     }
     @Published var cursor: Bool {
-        didSet { UserDefaults.standard.set(cursor, forKey: "cursor") }
+        didSet { defaults.set(cursor, forKey: "cursor") }
+    }
+    @Published var captureAudio: Bool {
+        didSet { defaults.set(captureAudio, forKey: "captureAudio") }
     }
     @Published var folder: URL {
-        didSet { UserDefaults.standard.set(folder.path, forKey: "folder") }
+        didSet { defaults.set(folder.path, forKey: "folder") }
     }
     @Published var screenAccess: ScreenAccess = .unverified
     var onShortcut: () -> Void = {}
@@ -86,11 +102,14 @@ private final class GlobalShortcut {
     private var localShortcut: Any?
     private var lastPress = -Double.infinity
 
-    init(registerShortcut: Bool = true) {
-        let defaults = UserDefaults.standard
+    init(registerShortcut: Bool = true, defaults: UserDefaults = .standard, loginService: LoginService = SMAppService.mainApp) {
+        self.defaults = defaults
+        self.loginService = loginService
+        history = HistoryStore(defaults: defaults)
         defaults.register(defaults: ["minutes": RecordingLimit.defaultMinutes, "cursor": true])
         minutes = RecordingLimit.seconds(defaults.integer(forKey: "minutes")) / 60
         cursor = defaults.bool(forKey: "cursor")
+        captureAudio = defaults.bool(forKey: "captureAudio")
         if let path = defaults.string(forKey: "folder") {
             folder = URL(fileURLWithPath: path, isDirectory: true)
         } else {
@@ -115,6 +134,26 @@ private final class GlobalShortcut {
         }
     }
 
+    func refreshLoginStatus() {
+        loginStatus = loginService.status
+    }
+
+    func setLaunchOnStartup(_ enabled: Bool) {
+        loginError = nil
+        defer { refreshLoginStatus() }
+        let current = loginService.status
+        if enabled && current == .requiresApproval {
+            SMAppService.openSystemSettingsLoginItems()
+            return
+        }
+        do {
+            if enabled && current != .enabled { try loginService.register() }
+            if !enabled && current == .enabled { try loginService.unregister() }
+        } catch {
+            loginError = error.localizedDescription
+        }
+    }
+
     private func fire() {
         let now = ProcessInfo.processInfo.systemUptime
         guard now - lastPress > 0.18 else { return }
@@ -128,7 +167,7 @@ private final class GlobalShortcut {
         if hotkey.register(next) {
             hasShortcut = true
             shortcut = next
-            UserDefaults.standard.set(try? JSONEncoder().encode(next), forKey: "shortcut")
+            defaults.set(try? JSONEncoder().encode(next), forKey: "shortcut")
         } else {
             hasShortcut = next != shortcut && hotkey.register(shortcut)
             warning = "Shortcut unavailable. Choose a different combination."
@@ -200,7 +239,20 @@ struct SettingsView: View {
                     .buttonStyle(PrimaryAction())
                     .disabled(prefs.listening)
             }
-            section("Capture") {
+            section("General") {
+                row("power", "Launch on startup") {
+                    if prefs.loginStatus == .requiresApproval {
+                        Button("Open Login Items…") { SMAppService.openSystemSettingsLoginItems() }
+                    }
+                    Toggle("Launch on startup", isOn: Binding(
+                        get: { prefs.loginStatus == .enabled }, set: prefs.setLaunchOnStartup
+                    )).labelsHidden().toggleStyle(.switch).controlSize(.small)
+                }
+                if let error = prefs.loginError {
+                    Text(error).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                        .padding(.bottom, 10)
+                }
+                Divider()
                 row("keyboard", "Global shortcut") {
                     HStack(spacing: 8) {
                         if prefs.shortcut != .standard && !prefs.listening {
@@ -254,6 +306,11 @@ struct SettingsView: View {
                 row("cursorarrow", "Show pointer in recordings") {
                     Toggle("Show pointer", isOn: $prefs.cursor).labelsHidden().toggleStyle(.switch).controlSize(.small)
                 }
+                Divider()
+                row("speaker.wave.2", "Capture audio") {
+                    Text("System sound · MP4").foregroundStyle(Brand.muted).font(.caption)
+                    Toggle("Capture audio", isOn: $prefs.captureAudio).labelsHidden().toggleStyle(.switch).controlSize(.small)
+                }.help("Record system sound from other apps, even outside the selected area. The microphone stays off.")
             }
             if prefs.screenAccess == .enabled {
                 HStack(spacing: 7) {
@@ -301,6 +358,6 @@ struct SettingsView: View {
             Text(text).fontWeight(.medium)
             Spacer()
             control()
-        }.frame(minHeight: 51)
+        }.frame(minHeight: 46)
     }
 }
