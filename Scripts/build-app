@@ -1,0 +1,69 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mkdir -p .build
+work=$(mktemp -d "$PWD/.build/package.XXXXXXXX")
+stage="$work/Catpture.app"
+contents="$stage/Contents"
+mkdir -p "$contents/MacOS" "$contents/Resources" "$work/Catpture.iconset"
+plist="$contents/Info.plist"
+cp Resources/Info.plist "$plist"
+binary="$contents/MacOS/Catpture"
+
+if [[ "${1:-}" == --distribution ]]; then
+    [[ $# == 3 && $2 =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $3 =~ ^[1-9][0-9]*$ ]] || exit 2
+    app="$PWD/.build/distribution/Catpture.app"
+    # The signing step replaces this temporary signature on the main branch.
+    identity=-
+    ./Scripts/fetch-sparkle
+    sparkle="$PWD/.build/vendor/sparkle"
+    slices=()
+    for arch in arm64 x86_64; do
+        options=(--triple "$arch-apple-macosx15.0" --sdk "$(xcrun --sdk macosx --show-sdk-path)"
+                 --scratch-path .build/universal -c release --product Catpture
+                 -Xswiftc -DCATPTURE_UPDATES -Xswiftc "-F$sparkle"
+                 -Xlinker "-F$sparkle" -Xlinker -rpath -Xlinker @executable_path/../Frameworks)
+        ./Scripts/swift build "${options[@]}"
+        slices+=("$(./Scripts/swift build "${options[@]}" --show-bin-path)/Catpture")
+    done
+    lipo -create "${slices[@]}" -output "$binary"
+    lipo "$binary" -verify_arch arm64 x86_64
+    mkdir -p "$contents/Frameworks"
+    ditto "$sparkle/Sparkle.framework" "$contents/Frameworks/Sparkle.framework"
+    cp "$sparkle/LICENSE" "$contents/Resources/Sparkle-LICENSE.txt"
+    plutil -replace CFBundleShortVersionString -string "$2" "$plist"
+    plutil -replace CFBundleVersion -string "$3" "$plist"
+    plutil -insert SUFeedURL -string https://github.com/smolijar/catpture/releases/latest/download/appcast.xml "$plist"
+    plutil -insert SUPublicEDKey -string "$(plutil -extract sparklePublicKey raw Resources/Release.json)" "$plist"
+    for key in SUEnableAutomaticChecks SUVerifyUpdateBeforeExtraction SURequireSignedFeed SURequireFeedBundleIdentifier; do
+        plutil -insert "$key" -bool YES "$plist"
+    done
+else
+    app="$PWD/dist/Catpture.app"
+    identity="${CODE_SIGN_IDENTITY:-}"
+    if [[ -z "$identity" && -f .catpture-signing-identity ]]; then
+        identity=$(cat .catpture-signing-identity)
+        [[ "$identity" =~ ^[[:xdigit:]]{40}$ ]] || { echo "Invalid local signing certificate fingerprint." >&2; exit 1; }
+    fi
+    if [[ -z "$identity" ]]; then
+        echo "Using ad hoc signing. Screen access may need renewal on the next build." >&2
+        identity=-
+    fi
+    ./Scripts/swift build -c release --product Catpture "$@"
+    cp .build/release/Catpture "$binary"
+fi
+
+swiftc -module-cache-path "$PWD/.build/cache/clang" Scripts/Icon.swift Sources/Catpture/Design.swift -o "$work/icon"
+"$work/icon" "$work/Catpture.iconset"
+iconutil -c icns "$work/Catpture.iconset" -o "$contents/Resources/Catpture.icns"
+plutil -lint "$plist"
+codesign --force --sign "$identity" --timestamp=none "$stage"
+codesign --verify --deep --strict "$stage"
+mkdir -p "$(dirname "$app")"
+if [[ -d "$app" ]]; then mv "$app" "$work/previous"; fi
+if ! mv "$stage" "$app"; then
+    if [[ -d "$work/previous" ]]; then mv "$work/previous" "$app"; fi
+    exit 1
+fi
+rm -rf "$work"
+echo "Built $app"

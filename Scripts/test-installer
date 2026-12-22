@@ -1,0 +1,46 @@
+#!/bin/bash
+# Exercise the real installer on signed artifacts without network access or touching /Applications.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export ARTIFACTS="$PWD/dist/release"
+work=$(mktemp -d "${TMPDIR:-/tmp}/catpture-test.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+destination="$work/Test Applications"
+app="$destination/Catpture.app"
+version=$(plutil -extract CFBundleShortVersionString raw -o - .build/distribution/Catpture.app/Contents/Info.plist)
+export RELEASE_TAG="v$version"
+mkdir "$work/bin"
+cat > "$work/bin/curl" <<'STUB'
+#!/bin/sh
+set -eu
+while [ "$#" -gt 1 ]; do
+    if [ "$1" = -o ]; then shift; output=$1; fi
+    shift
+done
+case "$1" in
+    */releases/latest) printf 'https://github.com/smolijar/catpture/releases/tag/%s' "$RELEASE_TAG" ;;
+    */releases/download/"$RELEASE_TAG"/*)
+        cp "$ARTIFACTS/${1##*/}" "$output"
+        if [ "${CORRUPT:-}" = yes ] && [ "${output##*.}" = zip ]; then printf x >> "$output"; fi ;;
+    *) exit 22 ;;
+esac
+STUB
+cat > "$work/bin/mv" <<'STUB'
+#!/bin/sh
+case "$1" in */unpacked/Catpture.app) if [ "${FAIL_MOVE:-}" = yes ]; then exit 1; fi ;; esac
+exec /bin/mv "$@"
+STUB
+printf '#!/bin/sh\nexit 1\n' > "$work/bin/pgrep"
+chmod +x "$work/bin/"*
+export PATH="$work/bin:$PATH"
+install_test() { sh install.sh --dir "$destination"; }
+install_test
+touch "$app/old-copy"
+if CORRUPT=yes install_test; then echo 'Accepted corrupt archive'; exit 1; fi
+[[ -f "$app/old-copy" ]]
+if FAIL_MOVE=yes install_test; then echo 'Ignored failed replacement'; exit 1; fi
+[[ -f "$app/old-copy" ]]
+install_test
+[[ ! -e "$app/old-copy" ]]
+codesign --verify --strict --deep --all-architectures "$app"
+echo 'Verified fresh install, corrupt download rejection, rollback and replacement.'

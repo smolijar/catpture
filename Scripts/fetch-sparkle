@@ -1,0 +1,21 @@
+#!/bin/bash
+# Keep the offline developer build dependency-free. Only CI and release builds fetch this.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+version=2.11.0
+sha=34940e60a4f8a0b1c3bcbb8a6ecc15a0708b55d0b667e9a3bfc732df354bb89e
+mkdir -p .build/vendor
+cd .build/vendor
+archive="Sparkle-$version.tar.xz"
+if [[ ! -f "$archive" ]]; then
+    tmp=$(mktemp "./$archive.XXXXXXXX")
+    trap 'rm -f "$tmp"' EXIT
+    curl -fsSL --retry 3 --proto '=https' --proto-redir '=https' --max-time 180 \
+        "https://github.com/sparkle-project/Sparkle/releases/download/$version/$archive" -o "$tmp"
+    echo "$sha  $tmp" | shasum -a 256 -c -
+    mv "$tmp" "$archive"
+fi
+echo "$sha  $archive" | shasum -a 256 -c -
+mkdir -p sparkle
+tar -xf "$archive" -C sparkle Sparkle.framework bin/generate_appcast bin/sign_update LICENSE
+codesign --verify --deep --strict sparkle/Sparkle.framework

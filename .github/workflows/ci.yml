@@ -1,0 +1,81 @@
+name: CI and release
+
+on:
+  pull_request:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Tests and packaging checks
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check release tooling
+        run: |
+          sh -n install.sh
+          for script in Scripts/{build-app,fetch-sparkle,sign-release,test-installer}; do bash -n "$script"; done
+          python3 -m unittest discover -s Scripts/tests -v
+      - name: Test capture, editor and media handling
+        run: make test
+      - name: Build universal preview without signing credentials
+        if: github.event_name == 'pull_request' || github.ref != 'refs/heads/main' || github.repository != 'smolijar/catpture'
+        run: |
+          ./Scripts/build-app --distribution 0.0.0 1
+          python3 Scripts/release.py smoke
+
+  release:
+    name: Publish universal Mac app
+    needs: checks
+    if: github.repository == 'smolijar/catpture' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: macos-15
+    timeout-minutes: 25
+    concurrency:
+      group: catpture-release
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Allocate version for tested commit
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 Scripts/publish.py plan
+      - name: Build universal app and embed Sparkle
+        if: steps.plan.outputs.version
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+          BUILD: ${{ steps.plan.outputs.build }}
+        run: ./Scripts/build-app --distribution "$VERSION" "$BUILD"
+      - name: Sign app and updater
+        if: steps.plan.outputs.version
+        env:
+          MACOS_CERTIFICATE_BASE64: ${{ secrets.MACOS_CERTIFICATE_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: ./Scripts/sign-release
+      - name: Package and recheck DMG and ZIP
+        if: steps.plan.outputs.version
+        run: python3 Scripts/release.py package
+      - name: Sign feed and update archive
+        if: steps.plan.outputs.version
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: python3 Scripts/release.py feed
+      - name: Test installer and rollback
+        if: steps.plan.outputs.version
+        run: ./Scripts/test-installer
+      - name: Verify draft assets and publish
+        if: steps.plan.outputs.version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 Scripts/publish.py publish

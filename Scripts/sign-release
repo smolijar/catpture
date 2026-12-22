@@ -1,0 +1,45 @@
+#!/bin/bash
+# This step is isolated from compilation and from the update-signing key.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+umask 077
+: "${MACOS_CERTIFICATE_BASE64:?Missing Catpture release identity}"
+: "${MACOS_CERTIFICATE_PASSWORD:?Missing certificate password}"
+archive=$MACOS_CERTIFICATE_BASE64
+password=$MACOS_CERTIFICATE_PASSWORD
+unset MACOS_CERTIFICATE_BASE64 MACOS_CERTIFICATE_PASSWORD
+work=$(mktemp -d "${TMPDIR:-/tmp}/catpture-sign.XXXXXXXX")
+chain="$work/signing.keychain-db"
+cleanup() {
+    if [[ -f "$chain" ]]; then security delete-keychain "$chain"; fi
+    rm -rf "$work"
+}
+trap cleanup EXIT
+unlock=$(/usr/bin/openssl rand -hex 32)
+security create-keychain -p "$unlock" "$chain"
+security unlock-keychain -p "$unlock" "$chain"
+printf '%s' "$archive" | /usr/bin/base64 -D > "$work/identity.p12"
+security import "$work/identity.p12" -k "$chain" -f pkcs12 -P "$password" -x -T /usr/bin/codesign
+unset archive password
+security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$unlock" "$chain" >/dev/null
+unset unlock
+security find-certificate -p "$chain" | /usr/bin/openssl x509 -outform der -out "$work/cert.der"
+expected=$(plutil -extract certificateSHA256 raw -o - Resources/Release.json)
+[[ "$(shasum -a 256 "$work/cert.der" | cut -d' ' -f1)" == "$expected" ]] || {
+    echo 'Release certificate changed. Refusing to sign.' >&2; exit 1
+}
+# codesign accepts the SHA-1 fingerprint as an identity selector.
+identity=$(shasum -a 1 "$work/cert.der" | cut -d' ' -f1)
+app=.build/distribution/Catpture.app
+framework="$app/Contents/Frameworks/Sparkle.framework"
+sign() {
+    codesign --force --keychain "$chain" --sign "$identity" --timestamp=none "$@"
+}
+for service in "$framework"/Versions/B/XPCServices/*.xpc; do
+    sign --preserve-metadata=entitlements "$service"
+done
+sign "$framework/Versions/B/Autoupdate"
+sign "$framework/Versions/B/Updater.app"
+sign "$framework"
+sign "$app"
+codesign --verify --deep --strict --all-architectures "$app"

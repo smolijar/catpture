@@ -1,0 +1,13 @@
+.build/
+.swiftpm/
+.DS_Store
+dist/
+*.xcuserstate
+xcuserdata/
+
+.catpture-signing-identity
+*.p12
+*.key
+*.pem
+*.keychain-db
+__pycache__/
