@@ -1,4 +1,4 @@
-# Catpture guide
+# Catpture for Mac
 
 Open the cat icon in the menu bar for **Capture History**, **Settings** or **Check for Updates…**. Close Settings to leave Catpture running. In Settings, **Launch on startup** starts Catpture when you sign in. If macOS asks for approval, choose **Open Login Items…** and allow Catpture.
 
@@ -71,7 +71,7 @@ AppKit manages one frozen window per display. ScreenCaptureKit takes snapshots c
 - `CaptureKit` contains the macOS capture, drawing, compositor and encoding code.
 - `Catpture` contains the status item, global Carbon hotkey, AppKit overlay, SwiftUI windows and file handling.
 
-Only macOS has an app target. The manifest exposes the core and its tests on other platforms. A port needs a desktop shell, global shortcut registration, capture permission flow, screen back end, renderer and codecs.
+The Swift package exposes the core and its tests on other platforms. The [Windows and Linux app](Desktop.md) uses a separate C++ desktop implementation in `Desktop/`.
 
 Local builds target the current Mac and omit Sparkle, so development requires no package downloads.
 

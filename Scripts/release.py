@@ -19,6 +19,11 @@ ASSETS = Path("dist/release")
 ZIP = "Catpture-macos-universal.app.zip"
 DMG = "Catpture-macos-universal.dmg"
 FEED = "appcast.xml"
+WINDOWS = "Catpture-windows-x64-setup.exe"
+APPIMAGE = "Catpture-linux-x86_64.AppImage"
+DEB = "Catpture-linux-amd64.deb"
+DESKTOP = (WINDOWS, APPIMAGE, DEB)
+PAYLOADS = (ZIP, DMG, FEED, *DESKTOP)
 SPARKLE = Path(".build/vendor/sparkle/bin")
 NS = "{http://www.andymatuschak.org/xml-namespaces/sparkle}"
 PINS = json.loads(Path("Resources/Release.json").read_text())
@@ -41,6 +46,32 @@ def output(*args):
 
 def sha256(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def stage_desktop(version, source=Path(".build/desktop-artifact"), target=ASSETS):
+    """Only import the three tested installers. Never execute files from another job."""
+    require((source / "version.txt").read_text().strip() == version, "Installer release version mismatch")
+    checksums = (source / "SHA256SUMS").read_text().splitlines()
+    require(len(checksums) == len(DESKTOP), "Incomplete desktop manifest")
+    for name in DESKTOP:
+        path = source / name
+        require(path.is_file() and not path.is_symlink(), f"Missing installer: {name}")
+        require(f"{sha256(path)}  {name}" in checksums, f"Corrupt installer: {name}")
+        with path.open("rb") as file:
+            header = file.read(64)
+            if name == WINDOWS:
+                file.seek(int.from_bytes(header[60:64], "little"))
+                valid = header[:2] == b"MZ" and file.read(6) == b"PE\0\0\x64\x86"
+            elif name == APPIMAGE:
+                valid = (header[:5] == b"\x7fELF\x02" and header[8:11] == b"AI\x02"
+                         and header[18:20] == b"\x3e\0")
+            else:
+                valid = header.startswith(b"!<arch>\ndebian-binary")
+            require(valid, f"Invalid installer format: {name}")
+    target.mkdir(parents=True, exist_ok=True)
+    for name in DESKTOP:
+        shutil.copyfile(source / name, target / name)
+    (target / APPIMAGE).chmod(0o755)
 
 
 def verify_app(bundle, signed=True):
@@ -121,7 +152,7 @@ def feed():
     # Verify with the public key in the app, independently of the signing credential.
     verify_archive(ASSETS, signature)
     (ASSETS / "SHA256SUMS").write_text("".join(
-        f"{sha256(ASSETS / name)}  {name}\n" for name in (ZIP, DMG, FEED)))
+        f"{sha256(ASSETS / name)}  {name}\n" for name in PAYLOADS))
 
 
 def verify_archive(folder, signature):
@@ -135,4 +166,5 @@ def verify_archive(folder, signature):
 
 if __name__ == "__main__":
     {"smoke": lambda: verify_app(APP, signed=False),
+     "desktop": lambda: stage_desktop(json.loads(PLAN.read_text())["tag"][1:]),
      "package": package, "feed": feed}[sys.argv[1]]()

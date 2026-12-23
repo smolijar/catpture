@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install or update Catpture on macOS, leaving permissions and Gatekeeper intact.
+# Install the current Mac or Linux release. Screen access stays under user control.
 set -eu
 releases=https://github.com/smolijar/catpture/releases
 archive=Catpture-macos-universal.app.zip
@@ -49,13 +49,27 @@ main() {
         esac
     fi
     case "$directory" in /*) ;; *) fail 'Expected an absolute install directory.' ;; esac
-    [ "$(uname -s)" = Darwin ] && [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 15 ] ||
-        fail 'Catpture requires macOS 15 or later.'
+    platform=$(uname -s)
+    case "$platform" in
+        Darwin)
+            [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 15 ] || fail 'Catpture requires macOS 15 or later.' ;;
+        Linux)
+            [ "$(uname -m)" = x86_64 ] || fail 'The Linux AppImage requires x86_64.'
+            if [ "$#" -eq 0 ]; then directory="$HOME/.local/bin"; fi
+            archive=Catpture-linux-x86_64.AppImage ;;
+        *) fail 'Use install.ps1 on Windows. This script supports macOS and Linux.' ;;
+    esac
     [ "$(id -u)" != 0 ] || fail "Run as your normal user without sudo."
     mkdir -p "$directory" && [ -w "$directory" ] || fail 'Choose a writable folder with --dir "$HOME/Applications".'
-    target="$directory/Catpture.app"
+    if [ "$platform" = Linux ]; then target="$directory/catpture"; else target="$directory/Catpture.app"; fi
     [ ! -L "$target" ] || fail 'The destination is a symbolic link.'
-    ensure_closed
+    if [ "$platform" = Darwin ]; then
+        ensure_closed
+    elif [ -e "$target" ]; then
+        [ -f "$target" ] && [ -f "$directory/.catpture.sha256" ] &&
+            [ "$(sha256sum < "$target" | cut -d' ' -f1)" = "$(cat "$directory/.catpture.sha256")" ] ||
+            fail 'Existing catpture was not installed by this script or was modified. Use --dir to choose another folder.'
+    fi
     url=$(download --head -o /dev/null -w '%{url_effective}' "$releases/latest")
     tag=${url#"$releases/tag/"}
     printf '%s\n' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || fail 'No published version found.'
@@ -70,6 +84,21 @@ main() {
         download -o "$stage/$file" "$releases/download/$tag/$file"
     done
     expected=$(awk -v name="$archive" '$2 == name {print $1; n++} END {exit n!=1}' "$stage/SHA256SUMS")
+    if [ "$platform" = Linux ]; then
+        actual=$(sha256sum < "$stage/$archive")
+        [ "$expected" = "${actual%% *}" ] || fail 'Download checksum mismatch.'
+        [ "$(od -An -tx1 -N5 "$stage/$archive" | tr -d ' \n')" = 7f454c4602 ] &&
+            [ "$(od -An -tx1 -j8 -N3 "$stage/$archive" | tr -d ' \n')" = 414902 ] &&
+            [ "$(od -An -tx1 -j18 -N2 "$stage/$archive" | tr -d ' \n')" = 3e00 ] ||
+            fail 'Expected an x86_64 AppImage.'
+        chmod 755 "$stage/$archive"
+        printf '%s\n' "$expected" > "$stage/checksum"
+        mv -fT "$stage/$archive" "$target"
+        mv -fT "$stage/checksum" "$directory/.catpture.sha256"
+        installed=yes
+        printf 'Installed Catpture %s. Run "%s" to start.\n' "$tag" "$target"
+        return
+    fi
     actual=$(shasum -a 256 < "$stage/$archive")
     [ "$expected" = "${actual%% *}" ] || fail 'Download checksum mismatch.'
     unzip -Z1 "$stage/$archive" > "$stage/paths"

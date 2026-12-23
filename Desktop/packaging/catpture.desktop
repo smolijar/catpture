@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Catpture
+Comment=Capture and annotate screenshots
+Exec=catpture
+Icon=catpture
+Categories=Graphics;Utility;
+Terminal=false
+StartupWMClass=Catpture
+Actions=Capture;
+
+[Desktop Action Capture]
+Name=Capture area
+Exec=catpture --capture

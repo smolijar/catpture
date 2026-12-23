@@ -7,10 +7,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-from release import (APP, ASSETS, DMG, FEED, KEY_ID, PLAN, REPO, ZIP, check_feed,
+from release import (APP, ASSETS, FEED, KEY_ID, PAYLOADS, PLAN, REPO, check_feed,
                      output, require, run, sha256, verify_app, verify_archive)
 
-FILES = (DMG, ZIP, FEED, "SHA256SUMS")
+FILES = (*PAYLOADS, "SHA256SUMS")
 MARKER = re.compile(r"<!-- catpture: ([a-f0-9]{40}) ([1-9][0-9]*) ([a-f0-9]{64}) -->")
 
 
@@ -83,10 +83,11 @@ def notes(p):
     changes = f"https://github.com/{REPO}/compare/{p['previous']}...{p['tag']}" if p["previous"] else None
     return "\n\n".join([
         f"<!-- catpture: {p['sha']} {p['build']} {KEY_ID} -->",
-        "For Apple Silicon and Intel Macs running macOS 15 or later. Open the DMG and drag Catpture to Applications.",
-        "**Self-signed preview.** Apple has not notarized this build. macOS may block the first launch. "
-        f"[Installation and screen access](https://github.com/{REPO}#install)",
-        "Press **⇧⌘A** to capture an area. Signed updates are available from the menu bar.",
+        "**Windows x64** · Run the unsigned setup EXE to install for your account.\n\n"
+        "**Linux x86_64** · Use the AppImage or install the DEB on Debian 12+ or Ubuntu 24.04+.\n\n"
+        "**macOS 15+** · Drag the universal app into Applications. This build is self-signed and Apple has not notarized it.",
+        "Press **Ctrl+Shift+A** on Windows and X11 or **⇧⌘A** on Mac. Wayland uses the system screenshot picker. "
+        f"[Installation and platform differences](https://github.com/{REPO}#install)",
         f"[Changes since {p['previous']}]({changes})" if changes else "First public preview.",
         f"[Tested source](https://github.com/{REPO}/commit/{p['sha']})"
     ])

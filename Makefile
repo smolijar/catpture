@@ -1,4 +1,6 @@
-.PHONY: app test run
+.PHONY: app test run desktop
+
+VERSION ?= 0.0.0
 
 app:
 	./Scripts/build-app
@@ -8,3 +10,6 @@ test:
 
 run: app
 	open dist/Catpture.app
+
+desktop:
+	./Desktop/build "$(VERSION)"

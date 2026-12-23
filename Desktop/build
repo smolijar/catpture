@@ -1,0 +1,17 @@
+#!/bin/bash
+# Keep the source tree, user desktop, home directory and signing keys out of the builder.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+version=${1:-0.0.0}
+output="$PWD/.build/desktop"
+image=catpture-desktop:bookworm
+mkdir -p "$output"
+docker build --platform linux/amd64 -t "$image" - < Desktop/Dockerfile
+Desktop/packaging/download.sh "$output/deps"
+docker run --rm --platform linux/amd64 --network none \
+    -v "$PWD/Desktop:/work/Desktop:ro" -v "$PWD/Docs/icon.png:/work/Docs/icon.png:ro" \
+    -v "$PWD/install.sh:/work/install.sh:ro" -v "$output:/work/out" \
+    "$image" bash -ec 'Desktop/packaging/build.sh "$1"; Desktop/tests/smoke-linux.sh "$1"' -- "$version"
+mkdir -p dist/desktop
+cp "$output"/assets/{Catpture-*,SHA256SUMS} dist/desktop/
+echo "Verified desktop installers in dist/desktop"
